@@ -29,6 +29,7 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
+    console.log("body: ",body);
     await connectToDatabase();
 
     const incident = await FireIncident.create({

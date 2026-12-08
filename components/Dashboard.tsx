@@ -1,389 +1,267 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { SensorCard, SensorCardData } from "./SensorCard";
-import { SensorTable } from "./SensorTable";
-import { SensorCharts, TelemetryPoint } from "./SensorCharts";
-import { AlertPanel, AlertItem } from "./AlertPanel";
-import { SensorMap } from "./SensorMap";
-import {
-  Flame,
-  Radio,
-  Thermometer,
-  Droplets,
-  AlertTriangle,
-  Activity,
-  ShieldCheck,
-  RefreshCw,
-  LayoutDashboard,
-  MessageSquare,
-  Zap,
-} from "lucide-react";
+import React, { useCallback, useEffect, useState } from "react";
+import { Activity, Droplets, Flame, MessageSquare, Radio, RefreshCw, Thermometer } from "lucide-react";
 import Link from "next/link";
+import { RiskIndicator } from "./RiskIndicator";
+
+type RiskLevel = "LOW" | "MODERATE" | "HIGH" | "VERY_HIGH" | "CRITICAL";
+
+interface RiskIndexPayload {
+  temperature: number;
+  humidity: number;
+  smokeRaw: number;
+  flameDetected: boolean;
+  riskScore: number;
+  riskLevel: RiskLevel;
+}
+
+interface RiskIndexResponse {
+  success: boolean;
+  data: RiskIndexPayload | null;
+  receivedAt: string | null;
+  error?: string;
+}
 
 export const Dashboard: React.FC = () => {
-  const [sensors, setSensors] = useState<SensorCardData[]>([]);
-  const [chartData, setChartData] = useState<TelemetryPoint[]>([]);
-  const [alerts, setAlerts] = useState<AlertItem[]>([]);
-  const [stats, setStats] = useState<any>({
-    totalSensors: 0,
-    onlineSensors: 0,
-    offlineSensors: 0,
-    normalSensors: 0,
-    highRiskSensors: 0,
-    criticalSensors: 0,
-    activeAlerts: 0,
-    avgTemperature: 0,
-    avgHumidity: 0,
-  });
-  const [selectedDevice, setSelectedDevice] = useState<string>("");
-  const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
+  const [snapshot, setSnapshot] = useState<{
+    reading: RiskIndexPayload | null;
+    receivedAt: string | null;
+  }>({ reading: null, receivedAt: null });
   const [loading, setLoading] = useState(true);
-  const [lastRefreshed, setLastRefreshed] = useState<Date>(new Date());
-  const [simulatingReading, setSimulatingReading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const fetchData = async () => {
+  const updateSnapshot = useCallback(
+    (reading: RiskIndexPayload | null, receivedAt: string | null) => {
+      if (!reading || !receivedAt) return;
+
+      setSnapshot((current) => {
+        if (
+          current.receivedAt &&
+          Date.parse(receivedAt) < Date.parse(current.receivedAt)
+        ) {
+          return current;
+        }
+
+        return { reading, receivedAt };
+      });
+    },
+    [],
+  );
+
+  const { reading, receivedAt } = snapshot;
+
+  const fetchData = useCallback(async () => {
     try {
-      setLoading(true);
-      const [statsRes, latestSensorsRes, chartsRes, alertsRes] = await Promise.all([
-        fetch("/api/dashboard/stats"),
-        fetch("/api/sensors/latest"),
-        fetch(`/api/dashboard/chart-data${selectedDevice ? `?deviceId=${selectedDevice}` : ""}`),
-        fetch("/api/alerts"),
-      ]);
+      const response = await fetch("/api/risk-index", { cache: "no-store" });
+      const result: RiskIndexResponse = await response.json();
 
-      const [statsData, latestSensorsData, chartsData, alertsData] = await Promise.all([
-        statsRes.json(),
-        latestSensorsRes.json(),
-        chartsRes.json(),
-        alertsRes.json(),
-      ]);
+      if (!response.ok || !result.success) {
+        throw new Error(result.error || "Could not load ESP32 data.");
+      }
 
-      if (statsData.success) setStats(statsData.stats);
-      if (latestSensorsData.success) setSensors(latestSensorsData.data);
-      if (chartsData.success) setChartData(chartsData.data);
-      if (alertsData.success) setAlerts(alertsData.data);
-
-      setLastRefreshed(new Date());
-    } catch (err) {
-      console.error("Error fetching dashboard data:", err);
+      updateSnapshot(result.data, result.receivedAt);
+      setError(null);
+    } catch (fetchError) {
+      console.error("Error fetching ESP32 risk data:", fetchError);
+      setError(
+        fetchError instanceof Error
+          ? fetchError.message
+          : "Could not load ESP32 data.",
+      );
     } finally {
       setLoading(false);
     }
-  };
+  }, [updateSnapshot]);
 
   useEffect(() => {
-    fetchData();
-
-    // Server-Sent Events for Real-Time Sensor Telemetry
     const eventSource = new EventSource("/api/events");
-
     eventSource.onmessage = (event) => {
       try {
         const payload = JSON.parse(event.data);
-        if (payload.type === "SENSOR_READING") {
-          fetchData();
+        if (payload.type === "RISK_INDEX_UPDATED") {
+          updateSnapshot(payload.data?.data, payload.data?.receivedAt);
+          if (payload.data?.data && payload.data?.receivedAt) {
+            setError(null);
+            setLoading(false);
+          }
         }
-      } catch (e) {
-        console.error("SSE parse error:", e);
+      } catch (eventError) {
+        console.error("SSE parse error:", eventError);
       }
     };
 
-    // Auto polling every 10 seconds as backup
-    const interval = setInterval(() => {
-      fetchData();
-    }, 10000);
+    const initialFetch = window.setTimeout(() => {
+      void fetchData();
+    }, 0);
+    const interval = window.setInterval(() => {
+      void fetchData();
+    }, 3000);
 
     return () => {
       eventSource.close();
-      clearInterval(interval);
+      window.clearTimeout(initialFetch);
+      window.clearInterval(interval);
     };
-  }, [selectedDevice]);
-
-  const handleAcknowledgeAlert = async (alertId: string) => {
-    try {
-      await fetch("/api/alerts", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ alertId, acknowledged: true }),
-      });
-      fetchData();
-    } catch (e) {
-      console.error("Ack alert error:", e);
-    }
-  };
-
-  // Test live ingestion POST /api/sensors/data
-  const handleSimulateIncomingReading = async () => {
-    try {
-      setSimulatingReading(true);
-      const isCritical = Math.random() > 0.6;
-      const reading = {
-        deviceId: "NODE-003",
-        timestamp: new Date().toISOString(),
-        location: { latitude: 26.1492, longitude: 91.7483 },
-        temperature: isCritical ? 51.2 : 44.8,
-        humidity: isCritical ? 9.8 : 16.2,
-        smokeLevel: isCritical ? 965 : 780,
-        gasLevel: isCritical ? 820 : 640,
-        flameDetected: isCritical,
-        pressure: 1004.2,
-        airQuality: 295,
-        batteryVoltage: 8.3,
-        signalStrength: -80,
-      };
-
-      await fetch("/api/sensors/data", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(reading),
-      });
-
-      fetchData();
-    } catch (e) {
-      console.error("Simulation error:", e);
-    } finally {
-      setSimulatingReading(false);
-    }
-  };
-
-  const deviceList = Array.from(new Set(sensors.map((s) => s.deviceId)));
+  }, [fetchData, updateSnapshot]);
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-4 sm:p-6 lg:p-8">
-      {/* Top Navbar */}
-      <header className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-6 border-b border-slate-800">
+    <main className="min-h-screen bg-slate-950 px-4 py-6 text-slate-100 sm:px-6 lg:px-8">
+      <header className="mx-auto flex max-w-5xl flex-col justify-between gap-4 border-b border-slate-800 pb-6 sm:flex-row sm:items-center">
         <div className="flex items-center gap-3">
-          <div className="p-3 rounded-2xl bg-orange-600 text-white shadow-lg shadow-orange-600/40">
-            <Flame className="w-7 h-7" />
+          <div className="rounded-2xl bg-orange-600 p-3 text-white shadow-lg shadow-orange-600/30">
+            <Flame className="h-7 w-7" />
           </div>
           <div>
-            <h1 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2">
+            <h1 className="flex flex-wrap items-center gap-2 text-xl font-black tracking-tight sm:text-2xl">
               WILDFIRE RAG
-              <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-orange-950/80 border border-orange-500/40 text-orange-400">
-                IoT SENSOR NETWORK
+              <span className="rounded border border-orange-500/40 bg-orange-950/80 px-2 py-0.5 font-mono text-xs font-bold text-orange-400">
+                LIVE ESP32
               </span>
             </h1>
             <p className="text-xs text-slate-400">
-              Assam Protected Forest Reserve • LoRa Telemetry & Real-Time RAG Intelligence
+              Live wildfire telemetry from your risk-index API
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex items-center gap-2">
           <button
-            onClick={handleSimulateIncomingReading}
-            disabled={simulatingReading}
-            className="px-3.5 py-2 rounded-xl bg-orange-600/20 hover:bg-orange-600/30 border border-orange-500/40 text-orange-300 text-xs font-semibold flex items-center gap-1.5 transition-all cursor-pointer shadow"
+            type="button"
+            onClick={() => void fetchData()}
+            className="rounded-xl border border-slate-800 bg-slate-900 p-2 text-slate-300 transition-colors hover:bg-slate-800"
+            title="Refresh live data"
+            aria-label="Refresh live data"
           >
-            <Zap className={`w-3.5 h-3.5 ${simulatingReading ? "animate-spin" : ""}`} />
-            Simulate LoRa Packet
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin text-orange-400" : ""}`} />
           </button>
-
-          <button
-            onClick={fetchData}
-            className="p-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 transition-colors"
-            title="Refresh Data"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin text-orange-400" : ""}`} />
-          </button>
-
           <Link
             href="/chat"
-            className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold flex items-center gap-2 transition-all shadow-lg shadow-orange-600/30"
+            className="flex items-center gap-2 rounded-xl bg-orange-600 px-4 py-2 text-xs font-bold text-white shadow-lg shadow-orange-600/30 transition-all hover:bg-orange-500"
           >
-            <MessageSquare className="w-4 h-4" />
+            <MessageSquare className="h-4 w-4" />
             AI Chatbot Assistant
           </Link>
         </div>
       </header>
 
-      {/* Critical Alert Banner if Critical Sensor exists */}
-      {stats.criticalSensors > 0 && (
-        <div className="mt-6 p-4 rounded-xl bg-red-950/70 border border-red-500 text-red-100 flex items-center justify-between gap-4 critical-glow">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg bg-red-600 text-white animate-pulse">
-              <Flame className="w-6 h-6 fill-white" />
-            </div>
-            <div>
-              <div className="font-bold text-sm tracking-wide text-red-200">
-                EMERGENCY WILDFIRE WARNING IN SECTOR PINE-NORTH
-              </div>
-              <div className="text-xs text-red-300/90">
-                {stats.criticalSensors} sensor node(s) reporting CRITICAL wildfire threshold breaches (Active flame / extreme thermal anomaly).
-              </div>
-            </div>
-          </div>
-          <Link
-            href="/chat"
-            className="px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-bold whitespace-nowrap transition-colors"
-          >
-            Query AI Ranger
-          </Link>
-        </div>
-      )}
-
-      {/* Stats KPI Overview Cards */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4 my-6">
-        {/* Total & Online */}
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800/80 backdrop-blur-md">
-          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
-            <span>Sensors</span>
-            <Radio className="w-4 h-4 text-slate-500" />
-          </div>
-          <div className="text-2xl font-black font-mono text-slate-100">
-            {stats.onlineSensors}/{stats.totalSensors}
-          </div>
-          <div className="text-[10px] text-emerald-400 mt-1 flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-            {stats.onlineSensors} Online • {stats.offlineSensors} Offline
-          </div>
-        </div>
-
-        {/* Normal Sensors */}
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800/80 backdrop-blur-md">
-          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
-            <span>Normal Status</span>
-            <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          </div>
-          <div className="text-2xl font-black font-mono text-emerald-400">
-            {stats.normalSensors}
-          </div>
-          <div className="text-[10px] text-slate-400 mt-1">Nominal environmental state</div>
-        </div>
-
-        {/* High Risk Sensors */}
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800/80 backdrop-blur-md">
-          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
-            <span>High Risk</span>
-            <AlertTriangle className="w-4 h-4 text-orange-400" />
-          </div>
-          <div className="text-2xl font-black font-mono text-orange-400">
-            {stats.highRiskSensors}
-          </div>
-          <div className="text-[10px] text-orange-300/80 mt-1">Elevated thermal / smoke</div>
-        </div>
-
-        {/* Critical Sensors */}
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800/80 backdrop-blur-md">
-          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
-            <span>Critical Risk</span>
-            <Flame className="w-4 h-4 text-red-400" />
-          </div>
-          <div className="text-2xl font-black font-mono text-red-500">
-            {stats.criticalSensors}
-          </div>
-          <div className="text-[10px] text-red-400/80 mt-1">Immediate intervention</div>
-        </div>
-
-        {/* Average Temperature */}
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800/80 backdrop-blur-md">
-          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
-            <span>Avg Temperature</span>
-            <Thermometer className="w-4 h-4 text-rose-400" />
-          </div>
-          <div className="text-2xl font-black font-mono text-slate-100">
-            {stats.avgTemperature}°C
-          </div>
-          <div className="text-[10px] text-slate-400 mt-1">Across active sensors</div>
-        </div>
-
-        {/* Average Humidity */}
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800/80 backdrop-blur-md">
-          <div className="flex items-center justify-between text-slate-400 text-xs mb-1">
-            <span>Avg Humidity</span>
-            <Droplets className="w-4 h-4 text-cyan-400" />
-          </div>
-          <div className="text-2xl font-black font-mono text-slate-100">
-            {stats.avgHumidity}%
-          </div>
-          <div className="text-[10px] text-slate-400 mt-1">Canopy moisture index</div>
-        </div>
-      </section>
-
-      {/* Main Grid: Charts, Topo Map, Alert Feed */}
-      <section className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
-        {/* Environmental Trend Charts (2 Cols) */}
-        <div className="lg:col-span-2">
-          <SensorCharts
-            data={chartData}
-            selectedDevice={selectedDevice}
-            onDeviceChange={setSelectedDevice}
-            availableDevices={deviceList}
-          />
-        </div>
-
-        {/* Live Alert & Incident Stream (1 Col) */}
-        <div className="lg:col-span-1">
-          <AlertPanel alerts={alerts} onAcknowledge={handleAcknowledgeAlert} />
-        </div>
-      </section>
-
-      {/* Topographic Map & Geographic Sensor Placement */}
-      <section className="mb-8">
-        <SensorMap
-          sensors={sensors}
-          selectedDeviceId={selectedDevice}
-          onSelectSensor={setSelectedDevice}
-        />
-      </section>
-
-      {/* Sensor Nodes Management List */}
-      <section className="space-y-4">
-        <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+      <section className="mx-auto mt-8 max-w-5xl">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-lg font-bold text-slate-100 flex items-center gap-2">
-              <Radio className="w-5 h-5 text-orange-400" />
-              ESP32 LoRa Sensor Nodes Telemetry
+            <h2 className="flex items-center gap-2 text-lg font-bold">
+              <Radio className="h-5 w-5 text-orange-400" />
+              ESP32 Sensor Node
             </h2>
-            <p className="text-xs text-slate-400">
-              Real-time multi-spectral sensor feeds parsed and validated via LoRa Gateway
+            <p className="mt-1 text-xs text-slate-400">
+              Showing the latest payload received at <code>/api/risk-index</code>
             </p>
           </div>
-
-          <div className="flex items-center gap-2 bg-slate-900 p-1 rounded-lg border border-slate-800 text-xs">
-            <button
-              onClick={() => setViewMode("grid")}
-              className={`px-3 py-1 rounded font-medium transition-all ${
-                viewMode === "grid"
-                  ? "bg-orange-600 text-white"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Cards
-            </button>
-            <button
-              onClick={() => setViewMode("table")}
-              className={`px-3 py-1 rounded font-medium transition-all ${
-                viewMode === "table"
-                  ? "bg-orange-600 text-white"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              Table
-            </button>
-          </div>
+          <span
+            className={`rounded-full border px-3 py-1 text-xs font-semibold ${
+              reading
+                ? "border-emerald-500/40 bg-emerald-950/50 text-emerald-300"
+                : "border-slate-700 bg-slate-900 text-slate-400"
+            }`}
+          >
+            <span className="mr-2 inline-block h-2 w-2 rounded-full bg-current" />
+            {reading ? "Payload received" : "Waiting for ESP32"}
+          </span>
         </div>
 
-        {viewMode === "grid" ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
-            {sensors.map((sensor) => (
-              <SensorCard
-                key={sensor.deviceId}
-                sensor={sensor}
-                isSelected={selectedDevice === sensor.deviceId}
-                onSelect={setSelectedDevice}
-              />
-            ))}
+        {error && (
+          <div
+            role="alert"
+            className="mb-4 rounded-xl border border-red-500/40 bg-red-950/40 p-3 text-sm text-red-200"
+          >
+            {error}
           </div>
-        ) : (
-          <SensorTable
-            sensors={sensors}
-            selectedDeviceId={selectedDevice}
-            onSelectSensor={setSelectedDevice}
-          />
         )}
+
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 shadow-xl sm:p-7">
+          {reading ? (
+            <>
+              <div className="flex flex-col justify-between gap-5 border-b border-slate-800 pb-5 sm:flex-row sm:items-start">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500">
+                    Single live node
+                  </p>
+                  <p className="mt-1 text-2xl font-black text-slate-100">ESP32</p>
+                  {receivedAt && (
+                    <p className="mt-1 text-xs text-slate-400">
+                      Last received: {new Date(receivedAt).toLocaleString()}
+                    </p>
+                  )}
+                </div>
+                <RiskIndicator
+                  score={reading.riskScore}
+                  level={reading.riskLevel}
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 py-5 sm:grid-cols-2 lg:grid-cols-4">
+                <Metric
+                  label="Temperature"
+                  value={`${reading.temperature} °C`}
+                  icon={<Thermometer className="h-5 w-5 text-rose-400" />}
+                />
+                <Metric
+                  label="Humidity"
+                  value={`${reading.humidity}%`}
+                  icon={<Droplets className="h-5 w-5 text-cyan-400" />}
+                />
+                <Metric
+                  label="Raw smoke"
+                  value={reading.smokeRaw}
+                  icon={<Activity className="h-5 w-5 text-orange-400" />}
+                />
+                <Metric
+                  label="Flame detected"
+                  value={reading.flameDetected ? "Yes" : "No"}
+                  icon={<Flame className="h-5 w-5 text-red-400" />}
+                />
+              </div>
+
+              <details className="border-t border-slate-800 pt-4">
+                <summary className="cursor-pointer text-xs font-semibold text-slate-400 hover:text-slate-200">
+                  View received JSON payload
+                </summary>
+                <pre className="mt-3 overflow-x-auto rounded-lg bg-slate-950 p-4 text-xs text-emerald-300">
+                  {JSON.stringify(reading, null, 2)}
+                </pre>
+              </details>
+            </>
+          ) : (
+            <div className="py-12 text-center">
+              <Radio className="mx-auto h-9 w-9 text-slate-600" />
+              <p className="mt-3 font-semibold text-slate-300">
+                {loading ? "Connecting to the live feed..." : "No ESP32 payload received yet"}
+              </p>
+              <p className="mt-1 text-sm text-slate-500">
+                The node will appear here after it sends data to{" "}
+                <code className="text-slate-300">POST /api/risk-index</code>.
+              </p>
+            </div>
+          )}
+        </div>
       </section>
-    </div>
+    </main>
   );
 };
+
+interface MetricProps {
+  label: string;
+  value: string | number;
+  icon: React.ReactNode;
+}
+
+function Metric({ label, value, icon }: MetricProps) {
+  return (
+    <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4">
+      <div className="flex items-center justify-between">
+        <span className="text-xs text-slate-400">{label}</span>
+        {icon}
+      </div>
+      <p className="mt-3 font-mono text-2xl font-bold text-slate-100">{value}</p>
+    </div>
+  );
+}

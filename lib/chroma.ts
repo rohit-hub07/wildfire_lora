@@ -1,7 +1,7 @@
 import { ChromaClient } from "chromadb";
 import { generateEmbedding } from "./embeddings";
 
-const CHROMA_URL = process.env.CHROMA_URL || "http://localhost:8000";
+const CHROMA_URL = process.env.CHROMA_URL 
 
 let chromaClient: ChromaClient | null = null;
 
@@ -24,7 +24,7 @@ const inMemoryStores: Record<string, InMemoryVectorItem[]> = {
 export function getChromaClient(): ChromaClient {
   if (!chromaClient) {
     // Parse CHROMA_URL into host/port/ssl to avoid the deprecated 'path' argument
-    const url = new URL(CHROMA_URL);
+    const url = new URL(CHROMA_URL as string);
     chromaClient = new ChromaClient({
       host: url.hostname,
       port: Number(url.port) || (url.protocol === "https:" ? 443 : 8000),

@@ -1,21 +1,18 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenAI } from "@google/genai";
 
-const apiKey = process.env.GEMINI_API_KEY || "";
+export const GEMINI_MODEL = "gemini-3.8-flash";
 
-let genAI: GoogleGenerativeAI | null = null;
-if (apiKey) {
-  genAI = new GoogleGenerativeAI(apiKey);
-}
+let genAI: GoogleGenAI | null = null;
 
-export function getGeminiModel(modelName: string = "gemini-1.5-flash") {
+export function getGeminiClient(): GoogleGenAI {
   if (!genAI) {
-    const key = process.env.GEMINI_API_KEY;
-    if (!key) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
       throw new Error("GEMINI_API_KEY is not set in environment variables");
     }
-    genAI = new GoogleGenerativeAI(key);
+    genAI = new GoogleGenAI({ apiKey, apiVersion: "v1" });
   }
-  return genAI.getGenerativeModel({ model: modelName });
+  return genAI;
 }
 
 export function isGeminiConfigured(): boolean {

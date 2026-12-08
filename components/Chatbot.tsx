@@ -7,33 +7,40 @@ import {
   User,
   Sparkles,
   Database,
-  Flame,
   HelpCircle,
   Loader2,
-  ChevronRight,
-  ExternalLink,
 } from "lucide-react";
 
 interface ChatMessage {
   id: string;
   sender: "user" | "assistant";
   text: string;
-  sources?: Array<{ document: string; metadata: any; score?: number }>;
+  sources?: Array<{
+    document: string;
+    metadata: Record<string, unknown>;
+    score?: number;
+  }>;
   timestamp: Date;
 }
 
+function createMessageId(prefix: string) {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+}
+
+function getSourceTitle(metadata: Record<string, unknown>, index: number) {
+  if (typeof metadata.title === "string") return metadata.title;
+  if (typeof metadata.deviceId === "string") return metadata.deviceId;
+  return `Document #${index + 1}`;
+}
+
 const PRESET_PROMPTS = [
-  "What is the current wildfire risk?",
-  "Which sensor has the highest temperature?",
-  "Why is NODE-003 at critical risk?",
-  "What happened to NODE-001 during the last hour?",
-  "Which sensor has the lowest humidity?",
-  "Has smoke increased recently?",
-  "What caused the latest alert?",
-  "Show previous fire incidents.",
-  "Explain why low humidity increases wildfire risk.",
-  "Are any sensors offline?",
-  "Give me a summary of the current forest conditions.",
+  "Show me the latest ESP32 payload.",
+  "What temperature and humidity did it report?",
+  "What raw smoke value did it send?",
+  "Did the ESP32 detect a flame?",
+  "What risk score and level did it report?",
+  "What does the reported risk level mean?",
+  "What does the smokeRaw value measure?",
 ];
 
 export const Chatbot: React.FC = () => {
@@ -41,7 +48,7 @@ export const Chatbot: React.FC = () => {
     {
       id: "welcome",
       sender: "assistant",
-      text: "Hello Ranger. I am your Wildfire RAG Intelligence Assistant. I monitor real-time ESP32 LoRa sensor nodes across the forest reserve and utilize ChromaDB vector memory for hardware knowledge and incident histories. Ask me any questions regarding current sensor readings, anomaly causes, or environmental risk analysis.",
+      text: "Hello Ranger. I use the latest ESP32 payload from the risk-index API for live readings and ChromaDB for wildfire and hardware knowledge. Ask about the current temperature, humidity, raw smoke reading, flame status, or device-reported risk score.",
       timestamp: new Date(),
     },
   ]);
@@ -62,7 +69,7 @@ export const Chatbot: React.FC = () => {
     if (!textToSend || loading) return;
 
     const userMsg: ChatMessage = {
-      id: `user_${Date.now()}`,
+      id: createMessageId("user"),
       sender: "user",
       text: textToSend,
       timestamp: new Date(),
@@ -82,7 +89,7 @@ export const Chatbot: React.FC = () => {
       const data = await res.json();
 
       const assistantMsg: ChatMessage = {
-        id: `assistant_${Date.now()}`,
+        id: createMessageId("assistant"),
         sender: "assistant",
         text: data.answer || "I don't have enough sensor data to answer that.",
         sources: data.sources || [],
@@ -90,11 +97,11 @@ export const Chatbot: React.FC = () => {
       };
 
       setMessages((prev) => [...prev, assistantMsg]);
-    } catch (err: any) {
+    } catch {
       setMessages((prev) => [
         ...prev,
         {
-          id: `err_${Date.now()}`,
+          id: createMessageId("error"),
           sender: "assistant",
           text: "I don't have enough sensor data to answer that.",
           timestamp: new Date(),
@@ -121,7 +128,7 @@ export const Chatbot: React.FC = () => {
               </span>
             </h1>
             <p className="text-xs text-slate-400">
-              Grounded on MongoDB live telemetry and Chroma knowledge vectors
+              Grounded on the latest ESP32 payload and Chroma knowledge vectors
             </p>
           </div>
         </div>
@@ -180,7 +187,7 @@ export const Chatbot: React.FC = () => {
                       >
                         <div className="flex items-center justify-between text-[10px] text-slate-400">
                           <span className="font-semibold text-slate-200">
-                            {src.metadata?.title || src.metadata?.deviceId || `Document #${sIdx + 1}`}
+                            {getSourceTitle(src.metadata, sIdx)}
                           </span>
                           {src.score !== undefined && (
                             <span className="font-mono text-emerald-400">
@@ -222,7 +229,7 @@ export const Chatbot: React.FC = () => {
             </div>
             <div className="bg-slate-950/80 border border-slate-800 rounded-2xl rounded-tl-none p-4 text-xs text-slate-400 flex items-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-orange-400" />
-              <span>Retrieving telemetry from MongoDB and querying ChromaDB vector space...</span>
+              <span>Reading the latest ESP32 payload and searching ChromaDB...</span>
             </div>
           </div>
         )}
@@ -234,7 +241,7 @@ export const Chatbot: React.FC = () => {
         <details className="text-xs text-slate-400 cursor-pointer">
           <summary className="hover:text-slate-200 flex items-center gap-1 font-medium select-none">
             <HelpCircle className="w-3.5 h-3.5 text-orange-400" />
-            <span>More prompt ideas & sample inquiries</span>
+            <span>More questions about the live payload</span>
           </summary>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 mt-2 pt-2 border-t border-slate-800/60">
             {PRESET_PROMPTS.map((p, i) => (
@@ -262,7 +269,7 @@ export const Chatbot: React.FC = () => {
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask anything (e.g. 'Why is NODE-003 at critical risk?')..."
+          placeholder="Ask about the latest ESP32 reading or wildfire knowledge..."
           className="flex-1 bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-orange-500 transition-colors"
         />
         <button

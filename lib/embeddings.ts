@@ -32,7 +32,7 @@ function generateFallbackEmbedding(text: string, dimensions: number = EMBEDDING_
 export async function generateEmbedding(text: string): Promise<number[]> {
   try {
     const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey || apiKey === "dummy_or_your_gemini_api_key_here" || !apiKey.startsWith("AIza")) {
+    if (!apiKey|| !apiKey.startsWith("AIza")) {
       return generateFallbackEmbedding(text);
     }
 
