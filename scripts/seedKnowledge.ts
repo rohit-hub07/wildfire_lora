@@ -109,3 +109,4 @@ seedKnowledge().catch((error) => {
   console.error("Error seeding knowledge base:", error);
   process.exit(1);
 });
+
